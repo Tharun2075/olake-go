@@ -30,3 +30,13 @@ const fixedTimeSupportStateVersion = 10
 func IsFixedTimeSupported() bool {
 	return constants.LoadedStateVersion >= fixedTimeSupportStateVersion
 }
+
+// postgresBinarySupportStateVersion is the first state version that keeps Postgres bytea values as bytes. MySQL has
+// done so since binarySupportStateVersion, so Postgres state from before this one holds text under a version that
+// already allows binary.
+const postgresBinarySupportStateVersion = 11
+
+// IsPostgresBinarySupported reports whether the loaded state (version 11 on) maps Postgres bytea to binary.
+func IsPostgresBinarySupported() bool {
+	return constants.LoadedStateVersion >= postgresBinarySupportStateVersion
+}
