@@ -307,8 +307,21 @@ OLake rejects file-position reads on a different server. With GTIDs disabled,
 pipelines continue using file positions and cannot resume across server changes.
 
 This GTID path supports ordinary MySQL GTIDs. MariaDB GTIDs, tagged GTIDs,
-anonymous transactions still needing CDC, XA transactions and compressed
-transaction payloads are not supported by this path.
+anonymous transactions still needing CDC and XA transactions are not supported
+by this path.
+
+#### Compressed Transactions and Partial JSON Updates
+Compressed transactions (`binlog_transaction_compression=ON`) are supported with
+both file positions and GTIDs.
+
+Partial JSON updates (`binlog_row_value_options=PARTIAL_JSON`) are not supported:
+the binlog holds only the changed part of the document. When a selected table has
+one, the sync fails with `mysql.partial_json_unsupported` and does not save a new
+position. Set `binlog_row_value_options` to empty on the source, including in
+sessions that set it themselves, then clear the destination and sync again without
+the saved state. This reloads every selected table. Clearing the destination alone
+is not enough: the state keeps the old binlog position, so the next sync stops at
+the same update.
 
 #### State File Format
 You can save the state in a `state.json` file using the following format:

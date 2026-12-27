@@ -256,10 +256,6 @@ import (
 // KNOWN BUG: MySQL string keys that mostly share a prefix keep doubling the split query, up to 49,152 subselects and
 // 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:389).
 //
-// KNOWN BUG: MySQL CDC drops the changes in a TransactionPayloadEvent (binlog_transaction_compression=ON,
-// drivers/mysql/internal/binlog/binlog.go:251), in a PARTIAL_UPDATE_ROWS_EVENT (binlog_row_value_options=PARTIAL_JSON)
-// and in MariaDB's compressed rows events (FilterRowsEvent, drivers/mysql/internal/binlog/filter.go:73).
-//
 // KNOWN BUG: MySQL CDC does not decode gbk, sjis, utf32 and the other charsets mysqlStringDecoders lacks, while the
 // server sends them to the backfill as UTF-8 (drivers/mysql/internal/binlog/filter.go:464).
 //

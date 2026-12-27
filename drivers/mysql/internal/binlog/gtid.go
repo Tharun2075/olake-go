@@ -88,6 +88,19 @@ func (t *gtidTransaction) consume(event *replication.BinlogEvent) (mysql.GTIDSet
 		return nil, err
 	}
 	switch e := event.Event.(type) {
+	case *replication.TransactionPayloadEvent:
+		// A compressed transaction holds everything after its GTID, including the commit.
+		var completed mysql.GTIDSet
+		for _, inner := range e.Events {
+			gtid, err := t.consume(inner)
+			if err != nil {
+				return nil, err
+			}
+			if gtid != nil {
+				completed = gtid
+			}
+		}
+		return completed, nil
 	case *replication.GTIDEvent:
 		if t.active {
 			return nil, fmt.Errorf("received a GTID before the preceding transaction completed")
@@ -128,8 +141,15 @@ func (t *gtidTransaction) complete() (mysql.GTIDSet, error) {
 func rejectUnsupported(event *replication.BinlogEvent, operation string) error {
 	switch event.Header.EventType {
 	case replication.ANONYMOUS_GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT,
-		replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT:
+		replication.XA_PREPARE_LOG_EVENT:
 		return fmt.Errorf("%w: unsupported event %s %s", constants.ErrNonRetryable, event.Header.EventType, operation)
+	}
+	if payload, ok := event.Event.(*replication.TransactionPayloadEvent); ok {
+		for _, inner := range payload.Events {
+			if err := rejectUnsupported(inner, operation); err != nil {
+				return err
+			}
+		}
 	}
 	if query, ok := event.Event.(*replication.QueryEvent); ok && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(string(query.Query))), "XA ") {
 		return fmt.Errorf("%w: XA transactions are not supported %s", constants.ErrNonRetryable, operation)

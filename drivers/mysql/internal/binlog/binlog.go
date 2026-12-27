@@ -36,6 +36,9 @@ type Connection struct {
 	ServerID        uint32
 	initialWaitTime time.Duration
 	changeFilter    ChangeFilter // Filter for processing binlog events
+
+	formatEvent       []byte         // Raw format description of the current binlog, to decode compressed transactions
+	timestampLocation *time.Location // Timezone the syncer renders TIMESTAMP values in, nil for the library default
 }
 
 // NewConnection creates a binlog connection from the saved checkpoint.
@@ -99,6 +102,7 @@ func (c *Connection) initSyncer(ctx context.Context) {
 	if constants.LoadedStateVersion > 1 {
 		syncerConfig.TimestampStringLocation = config.TimestampStringLocation
 	}
+	c.timestampLocation = syncerConfig.TimestampStringLocation
 
 	c.syncer = replication.NewBinlogSyncer(syncerConfig)
 }
@@ -249,6 +253,9 @@ func (c *Connection) StreamMessages(ctx context.Context, client *sqlx.DB, latest
 		}
 
 		switch e := ev.Event.(type) {
+		case *replication.FormatDescriptionEvent:
+			c.formatEvent = ev.RawData
+
 		case *replication.RotateEvent:
 			c.CurrentPos.Name = string(e.NextLogName)
 			if run.mode == gtidMode {
@@ -277,6 +284,14 @@ func (c *Connection) StreamMessages(ctx context.Context, client *sqlx.DB, latest
 			messageReceived = true
 			if err := c.changeFilter.FilterRowsEvent(ctx, e, ev, c.CurrentPos, callback); err != nil {
 				return err
+			}
+
+		case *replication.TransactionPayloadEvent:
+			if withinTarget {
+				messageReceived = true
+				if err := c.processPayload(ctx, e, transaction.gtid, callback); err != nil {
+					return err
+				}
 			}
 
 		case *replication.QueryEvent:

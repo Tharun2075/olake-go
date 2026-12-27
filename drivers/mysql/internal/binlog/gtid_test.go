@@ -116,6 +116,13 @@ func TestGTIDTransaction_Consume(t *testing.T) {
 	reorderedSet, err := parseGTIDSet(testSID + ":1-3")
 	require.NoError(t, err)
 	query := func(sql string) replication.Event { return &replication.QueryEvent{Query: []byte(sql), GSet: set} }
+	payload := func(events ...replication.Event) replication.Event {
+		e := &replication.TransactionPayloadEvent{}
+		for _, event := range events {
+			e.Events = append(e.Events, &replication.BinlogEvent{Header: &replication.EventHeader{}, Event: event})
+		}
+		return e
+	}
 	tests := []struct {
 		name   string
 		events []replication.Event
@@ -125,6 +132,7 @@ func TestGTIDTransaction_Consume(t *testing.T) {
 		{"explicit commit", []replication.Event{gtid, query("BEGIN"), query("COMMIT")}},
 		{"empty transaction", []replication.Event{gtid, query("BEGIN"), &replication.XIDEvent{GSet: set}}},
 		{"completion excludes other transactions in GSet", []replication.Event{gtid, query("BEGIN"), &replication.XIDEvent{GSet: reorderedSet}}},
+		{"compressed transaction", []replication.Event{gtid, payload(query("BEGIN"), &replication.RowsEvent{}, &replication.XIDEvent{GSet: set})}},
 		{"savepoint is not a commit", []replication.Event{gtid, query("BEGIN"), query("SAVEPOINT s"), query("ROLLBACK TO s"), query("ROLLBACK")}},
 	}
 	for _, tt := range tests {
@@ -136,6 +144,7 @@ func TestGTIDTransaction_Consume(t *testing.T) {
 				if i < len(tt.events)-1 {
 					require.Nil(t, completed, "checkpoint advanced before the transaction ended")
 				} else {
+					require.NotNil(t, completed)
 					require.True(t, completed.Equal(transactionSet))
 					require.False(t, transaction.active)
 				}
@@ -148,12 +157,22 @@ func TestGTIDTransaction_Consume(t *testing.T) {
 		require.ErrorContains(t, err, "preceding transaction")
 	})
 	t.Run("unsupported formats fail explicitly", func(t *testing.T) {
-		for _, eventType := range []replication.EventType{replication.GTID_TAGGED_LOG_EVENT, replication.ANONYMOUS_GTID_EVENT, replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT} {
+		for _, eventType := range []replication.EventType{replication.GTID_TAGGED_LOG_EVENT, replication.ANONYMOUS_GTID_EVENT, replication.XA_PREPARE_LOG_EVENT} {
 			t.Run(eventType.String(), func(t *testing.T) {
 				var transaction gtidTransaction
 				_, err := transaction.consume(&replication.BinlogEvent{Header: &replication.EventHeader{EventType: eventType}})
 				require.ErrorIs(t, err, constants.ErrNonRetryable)
 			})
 		}
+	})
+	t.Run("XA inside a compressed transaction fails explicitly", func(t *testing.T) {
+		var transaction gtidTransaction
+		_, err := transaction.consume(&replication.BinlogEvent{
+			Header: &replication.EventHeader{EventType: replication.TRANSACTION_PAYLOAD_EVENT},
+			Event: &replication.TransactionPayloadEvent{Events: []*replication.BinlogEvent{
+				{Header: &replication.EventHeader{EventType: replication.XA_PREPARE_LOG_EVENT}},
+			}},
+		})
+		require.ErrorIs(t, err, constants.ErrNonRetryable)
 	})
 }

@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
@@ -67,17 +69,27 @@ func (f ChangeFilter) FilterRowsEvent(ctx context.Context, e *replication.RowsEv
 	var primaryKeys []string
 	rowStep := 1
 	switch ev.Header.EventType {
-	case replication.WRITE_ROWS_EVENTv1, replication.WRITE_ROWS_EVENTv2:
+	case replication.WRITE_ROWS_EVENTv1, replication.WRITE_ROWS_EVENTv2,
+		replication.MARIADB_WRITE_ROWS_COMPRESSED_EVENT_V1:
 		operationType = "insert"
-	case replication.UPDATE_ROWS_EVENTv1, replication.UPDATE_ROWS_EVENTv2:
+	case replication.UPDATE_ROWS_EVENTv1, replication.UPDATE_ROWS_EVENTv2,
+		replication.PARTIAL_UPDATE_ROWS_EVENT, replication.MARIADB_UPDATE_ROWS_COMPRESSED_EVENT_V1:
 		operationType = "update"
 		// Update rows are pairs of before and after images.
 		rowStep = 2
 		primaryKeys = stream.GetStream().SourceDefinedPrimaryKey.Array()
-	case replication.DELETE_ROWS_EVENTv1, replication.DELETE_ROWS_EVENTv2:
+	case replication.DELETE_ROWS_EVENTv1, replication.DELETE_ROWS_EVENTv2,
+		replication.MARIADB_DELETE_ROWS_COMPRESSED_EVENT_V1:
 		operationType = "delete"
+	case replication.WRITE_ROWS_EVENTv0, replication.UPDATE_ROWS_EVENTv0, replication.DELETE_ROWS_EVENTv0:
+		// Skipping row changes would lose them for good once the position is saved.
+		return fmt.Errorf("%w: unsupported row event %s for %s.%s", constants.ErrNonRetryable, ev.Header.EventType, schemaName, tableName)
 	default:
 		return nil
+	}
+
+	if err := rejectPartialJSON(e); err != nil {
+		return err
 	}
 
 	view, err := f.resolveColumns(ctx, e)
@@ -119,6 +131,21 @@ func (f ChangeFilter) FilterRowsEvent(ctx context.Context, e *replication.RowsEv
 		}
 		if err := emit(operationType, row, record); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// rejectPartialJSON fails when an update carries only the changed parts of a JSON column. The full
+// document is neither in the event nor in the binlog, so the row cannot be written correctly.
+func rejectPartialJSON(e *replication.RowsEvent) error {
+	for _, row := range e.Rows {
+		for _, value := range row {
+			if _, ok := value.(*replication.JsonDiff); ok {
+				return errs.Precondition(errs.UnsupportedFeature, "mysql.partial_json_unsupported",
+					fmt.Errorf("%w: %s.%s has a partial JSON update, which cannot be replicated; set binlog_row_value_options to empty on the source, then clear the destination and sync again without the saved state",
+						constants.ErrNonRetryable, e.Table.Schema, e.Table.Table))
+			}
 		}
 	}
 	return nil
